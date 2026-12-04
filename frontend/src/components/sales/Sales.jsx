@@ -78,6 +78,7 @@ export const Sales = () => {
   const [metodoPago, setMetodoPago] = useState("cash");
   const [ventaCompletada, setVentaCompletada] = useState(null);
   const autoPrintStarted = useRef(false);
+  const pendingOrderRequestIdRef = useRef(null);
   const [isPrinting, setIsPrinting] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [cashPayments, setCashPayments] = useState({});
@@ -141,6 +142,7 @@ export const Sales = () => {
         
         // 1. Limpiar carrito existente para evitar mezclas
         vaciarCarrito();
+        pendingOrderRequestIdRef.current = null;
         setAssignedStaffId("");
         
         // 2. Crear item ficticio para representar el servicio de lavanderia del pedido delivery.
@@ -327,17 +329,33 @@ export const Sales = () => {
     }
   }, [ventaCompletada, businessSettings, isPrinting]);
 
-  // Busqueda de clientes
+  // Busqueda de clientes con debounce de 300ms para evitar ráfagas de red por cada tecla
   useEffect(() => {
-    if (busquedaCliente.length >= 2) {
-      customerService
-        .searchCustomers(busquedaCliente)
-        .then(setClientes)
-        .catch(console.error);
-    } else {
-      setClientes([]);
+    const trimmedQuery = busquedaCliente.trim();
+    if (trimmedQuery.length < 2 || clienteSeleccionado) {
+      if (!clienteSeleccionado) setClientes([]);
+      return;
     }
-  }, [busquedaCliente]);
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      customerService
+        .searchCustomers(trimmedQuery)
+        .then((results) => {
+          if (!cancelled) {
+            setClientes(results || []);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) console.error(err);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [busquedaCliente, clienteSeleccionado]);
 
   const handleClientRegistered = (newClient) => {
     setClienteSeleccionado(newClient);
@@ -439,13 +457,28 @@ export const Sales = () => {
     if (!deliveryContext) {
       setAnticipo(finalTotal);
     }
+    if (!pendingOrderRequestIdRef.current) {
+      pendingOrderRequestIdRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
     setIsPaymentModalOpen(true);
   };
 
   const finalizeOrder = async () => {
+    if (isProcessing) return;
     setIsProcessing(true);
     try {
+      if (!pendingOrderRequestIdRef.current) {
+        pendingOrderRequestIdRef.current =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      }
+
       const orderData = {
+        client_request_id: pendingOrderRequestIdRef.current,
         customer_id: clienteSeleccionado.id,
         items: carrito.map((item) => {
           const prod = productos.find(p => p.id === item.id);
@@ -522,7 +555,8 @@ export const Sales = () => {
       });
 
       Swal.fire("Exito!", "Orden registrada correctamente", "success");
-      loadProducts(true); // Refrescar stock
+      pendingOrderRequestIdRef.current = null;
+      loadProducts(true); // Refresco silencioso de stock en segundo plano
       setIsPaymentModalOpen(false);
       vaciarCarrito();
       setAssignedStaffId("");
@@ -534,7 +568,11 @@ export const Sales = () => {
       setCashPayments({});
     } catch (error) {
       console.error("Error al finalizar orden:", error);
-      Swal.fire("Error", "No se pudo registrar la orden", "error");
+      Swal.fire(
+        "Error de conexión",
+        "No se pudo confirmar la orden. Sus datos siguen cargados; puede volver a pulsar FINALIZAR ORDEN de forma segura sin quemar folios.",
+        "error",
+      );
     } finally {
       setIsProcessing(false);
     }

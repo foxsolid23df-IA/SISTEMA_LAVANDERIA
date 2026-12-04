@@ -24,16 +24,20 @@ export const ProductProvider = ({ children }) => {
     
     // Referencia para saber si el componente sigue montado (para evitar errores de React)
     const isMounted = useRef(true);
+    const hasLoadedOnce = useRef(false);
 
     // Flag para evitar múltiples cargas iniciales simultáneas
     const isFetching = useRef(false);
 
-    // Función para cargar productos - CON REINTENTO AUTOMÁTICO
+    // Función para cargar productos - CON REINTENTO AUTOMÁTICO y refresco silencioso si ya hay catálogo
     const loadProducts = useCallback(async (forceRefresh = false, retryCount = 0) => {
         if (!isMounted.current || isFetching.current) return;
         
         isFetching.current = true;
-        setLoading(true);
+        // Solo mostrar spinner bloqueante si aún no hay productos cargados en pantalla
+        if (!hasLoadedOnce.current) {
+            setLoading(true);
+        }
         setError(null);
 
         try {
@@ -44,6 +48,9 @@ export const ProductProvider = ({ children }) => {
                 const safeProds = Array.isArray(data) ? data : [];
                 console.log('[ProductContext] Productos cargados exitosamente:', safeProds.length);
                 setProductos(safeProds);
+                if (safeProds.length > 0) {
+                    hasLoadedOnce.current = true;
+                }
                 setLoading(false);
             }
         } catch (err) {

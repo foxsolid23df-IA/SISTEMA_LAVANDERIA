@@ -10,7 +10,7 @@ if (!supabaseUrl || !supabaseKey) {
     console.error('ERROR: Faltan variables de entorno de Supabase.');
 }
 
-const FETCH_TIMEOUT = 15000;
+const FETCH_TIMEOUT = 25000;
 
 const fetchWithTimeout = (url, options = {}) => {
     const controller = new AbortController();

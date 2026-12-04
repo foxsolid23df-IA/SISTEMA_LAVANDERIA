@@ -1,9 +1,10 @@
 import { supabase } from '../supabase';
+import { getCurrentUser } from '../utils/authSession';
 
 export const supplyService = {
     // Obtener todos los insumos (exclusivos para el usuario logueado en WEB y NUBE)
     getAll: async () => {
-        const { data: { user } } = await supabase.auth.getUser();
+        const user = await getCurrentUser();
         if (!user) return [];
 
         const { data, error } = await supabase

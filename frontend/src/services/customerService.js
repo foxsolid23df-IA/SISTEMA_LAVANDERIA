@@ -1,4 +1,5 @@
 import { supabase } from "../supabase";
+import { getCurrentUser } from "../utils/authSession";
 
 const normalizePhone = (phone) => {
   if (!phone) return phone;
@@ -8,9 +9,7 @@ const normalizePhone = (phone) => {
 export const customerService = {
   // Obtener todos los clientes del usuario actual
   async getCustomers() {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     const { data, error } = await supabase
@@ -25,9 +24,7 @@ export const customerService = {
 
   // Buscar clientes por nombre o teléfono
   async searchCustomers(query) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     const { data, error } = await supabase
@@ -43,9 +40,7 @@ export const customerService = {
 
   // Crear un nuevo cliente
   async createCustomer(customerData) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     const { data, error } = await supabase
@@ -94,9 +89,7 @@ export const customerService = {
 
   // Crear múltiples clientes (Carga Masiva)
   async bulkCreateCustomers(customers) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     // Preparar datos con el user_id y teléfono normalizado
@@ -117,7 +110,7 @@ export const customerService = {
 
   // Verificar si existe un cliente con el mismo nombre, teléfono o email
   async checkDuplicate(field, value, excludeId = null) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
     if (!value) return null;
 
@@ -140,7 +133,7 @@ export const customerService = {
 
   // Obtener estadísticas e historial de un cliente
   async getCustomerStats(customerId) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     // Obtener órdenes del cliente

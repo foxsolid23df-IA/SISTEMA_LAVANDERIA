@@ -1,11 +1,12 @@
 import { supabase } from '../supabase';
+import { getCurrentUser } from '../utils/authSession';
 
 export const businessSettingsService = {
     // Obtener la configuración del negocio del cliente actual
     getSettings: async () => {
-        // 1. Obtener el usuario actual
-        const { data: { user }, error: authError } = await supabase.auth.getUser();
-        if (authError || !user) throw new Error("No hay una sesión activa");
+        // 1. Obtener el usuario actual desde sesión local
+        const user = await getCurrentUser();
+        if (!user) throw new Error("No hay una sesión activa");
 
         // Obtenemos el registro de configuración específico de este usuario
         const { data, error } = await supabase
@@ -20,9 +21,9 @@ export const businessSettingsService = {
 
     // Actualizar o crear la configuración
     saveSettings: async (settingsData) => {
-        // 1. Obtener el usuario actual
-        const { data: { user }, error: authError } = await supabase.auth.getUser();
-        if (authError || !user) throw new Error("No hay una sesión activa");
+        // 1. Obtener el usuario actual desde sesión local
+        const user = await getCurrentUser();
+        if (!user) throw new Error("No hay una sesión activa");
 
         // Primero intentamos obtener el registro existente
         const existingSettings = await businessSettingsService.getSettings();

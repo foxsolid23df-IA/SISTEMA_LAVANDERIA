@@ -1,62 +1,59 @@
 import { supabase } from '../supabase';
+import { getCurrentUser } from '../utils/authSession';
 
 export const exchangeRateService = {
-    // Obtener todos los tipos de cambio más recientes (activos o no) para USD, EUR, CAD
+    // Obtener todos los tipos de cambio más recientes (activos o no) para USD, EUR, CAD en 1 sola consulta
     getAllCurrencies: async () => {
         try {
-            const { data: { user } } = await supabase.auth.getUser();
+            const user = await getCurrentUser();
             if (!user) return [];
 
-            // Fetch the latest entry for each currency
             const currencies = ['USD', 'EUR', 'CAD'];
-            const results = [];
-            
-            for (const currency of currencies) {
-                const { data, error } = await supabase
-                    .from('exchange_rates')
-                    .select('*')
-                    .eq('user_id', user.id)
-                    .eq('currency_code', currency)
-                    .order('created_at', { ascending: false })
-                    .limit(1)
-                    .single();
-                
-                if (data) {
-                    results.push(data);
-                } else {
-                    // Default if not exists
-                    results.push({ currency_code: currency, rate: 0, is_active: false });
-                }
+            const { data, error } = await supabase
+                .from('exchange_rates')
+                .select('*')
+                .eq('user_id', user.id)
+                .in('currency_code', currencies)
+                .order('created_at', { ascending: false });
+
+            if (error) {
+                console.error('[exchangeRateService] Error fetching currencies:', error);
+                return currencies.map(c => ({ currency_code: c, rate: 0, is_active: false }));
             }
-            return results;
+
+            const rows = data || [];
+            return currencies.map((currency) => {
+                const latest = rows.find((r) => r.currency_code === currency);
+                return latest || { currency_code: currency, rate: 0, is_active: false };
+            });
         } catch (error) {
             console.error('[exchangeRateService] Error in getAllCurrencies:', error);
             return [];
         }
     },
 
-    // Obtener solo las monedas activas
+    // Obtener solo las monedas activas en 1 sola consulta (evita múltiples llamadas .single() y errores HTTP 406)
     getActiveRates: async () => {
         try {
-            const { data: { user } } = await supabase.auth.getUser();
+            const user = await getCurrentUser();
             if (!user) return [];
 
             const currencies = ['USD', 'EUR', 'CAD'];
-            const activeResults = [];
+            const { data, error } = await supabase
+                .from('exchange_rates')
+                .select('*')
+                .eq('user_id', user.id)
+                .in('currency_code', currencies)
+                .eq('is_active', true)
+                .order('created_at', { ascending: false });
 
+            if (error || !data) return [];
+
+            const activeResults = [];
             for (const currency of currencies) {
-                const { data } = await supabase
-                    .from('exchange_rates')
-                    .select('*')
-                    .eq('user_id', user.id)
-                    .eq('currency_code', currency)
-                    .eq('is_active', true)
-                    .order('created_at', { ascending: false })
-                    .limit(1)
-                    .single();
-                
-                if (data) {
-                    activeResults.push(data);
+                const latest = data.find((r) => r.currency_code === currency);
+                if (latest) {
+                    activeResults.push(latest);
                 }
             }
             return activeResults;
@@ -69,13 +66,7 @@ export const exchangeRateService = {
     // Backward compatibility for old USD method (to avoid breaking other parts immediately if any)
     getActiveRate: async () => {
         try {
-            const { data: { user }, error: authError } = await supabase.auth.getUser();
-            
-            if (authError) {
-                if (authError.message?.includes('aborted') || authError.name === 'AbortError') return null;
-                console.error('[exchangeRateService] Auth error:', authError);
-                return null;
-            }
+            const user = await getCurrentUser();
             if (!user) return null;
 
             const { data, error } = await supabase
@@ -86,13 +77,13 @@ export const exchangeRateService = {
                 .eq('currency_code', 'USD')
                 .order('created_at', { ascending: false })
                 .limit(1)
-                .single();
+                .maybeSingle();
 
             if (error && error.code !== 'PGRST116') {
                 console.error('[exchangeRateService] Error fetching exchange rate:', error);
                 return null;
             }
-            return data;
+            return data || null;
         } catch (error) {
             if (error?.message?.includes('aborted') || error?.name === 'AbortError') return null;
             console.error('[exchangeRateService] Error in getActiveRate:', error);

@@ -1,69 +1,44 @@
 import { supabase } from '../supabase';
+import { getCurrentUser } from '../utils/authSession';
+
+const createClientRequestId = () => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const isTransientOrderError = (error) => {
+  const msg = String(error?.message || error || '').toLowerCase();
+  return (
+    error?.name === 'AbortError' ||
+    msg.includes('aborted') ||
+    msg.includes('timeout') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('fetch')
+  );
+};
 
 export const orderService = {
-  // Crear una nueva orden de lavandería
+  // Crear una nueva orden de lavandería de forma atómica e idempotente (1 sola transacción en BD)
   async createOrder(orderData) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error('No authenticated user');
 
-    // 1. Obtener folio secuencial único para este negocio (con reintentos)
-    let folio = null;
-    const MAX_FOLIO_RETRIES = 3;
-    for (let attempt = 0; attempt < MAX_FOLIO_RETRIES; attempt++) {
-      try {
-        const { data: folioData, error: folioError } = await supabase.rpc('next_folio');
-        if (!folioError && folioData) {
-          folio = folioData;
-          break;
-        }
-        console.warn(`[Folio] Intento ${attempt + 1}/${MAX_FOLIO_RETRIES} falló:`, folioError?.message);
-      } catch (e) {
-        console.warn(`[Folio] Intento ${attempt + 1}/${MAX_FOLIO_RETRIES} excepción:`, e.message);
-      }
-      // Espera exponencial entre reintentos
-      if (attempt < MAX_FOLIO_RETRIES - 1) {
-        await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
-      }
+    if (!Array.isArray(orderData?.items) || orderData.items.length === 0) {
+      throw new Error('La orden debe contener al menos un servicio o producto.');
     }
 
-    if (!folio) {
-      throw new Error('No se pudo obtener folio secuencial. Verifique su conexión e intente de nuevo.');
-    }
-
-    // 2. Insertar la cabecera de la orden
-    const { data: order, error: orderError } = await supabase
-      .from('orders')
-      .insert([{
-        user_id: user.id,
-        customer_id: orderData.customer_id,
-        total: orderData.total,
-        paid_amount: orderData.paid_amount || 0,
-        discount: orderData.discount || 0,
-        status: orderData.status || 'received',
-        payment_status: orderData.payment_status || 'pending',
-        payment_method: orderData.payment_method || 'cash',
-        notes: orderData.notes,
-        promised_at: orderData.promised_at,
-        cash_session_id: orderData.cash_session_id,
-        has_tax: orderData.has_tax || false,
-        tax_amount: orderData.tax_amount || 0,
-        invoice_requested: orderData.invoice_requested || false,
-        folio: folio,
-        // Guardar el ID del empleado que creó la orden
-        created_by_staff_id: orderData.created_by_staff_id || null,
-        // Encargado de la orden (para Rendimiento de Staff)
-        assigned_staff_id: orderData.assigned_staff_id || null
-      }])
-      .select()
-      .single();
-
-    if (orderError) throw orderError;
-
-    // 3. Insertar los items de la orden
+    const clientRequestId = orderData.client_request_id || createClientRequestId();
     const assignedStaffId = orderData.assigned_staff_id || null;
-    const items = orderData.items.map(item => ({
-      order_id: order.id,
-      user_id: user.id,
+
+    const itemsPayload = orderData.items.map(item => ({
       product_id: item.product_id || null,
       product_name: item.product_name || item.name,
       quantity: item.quantity,
@@ -75,33 +50,68 @@ export const orderService = {
       staff_id: assignedStaffId
     }));
 
-    const { error: itemsError } = await supabase
-      .from('order_items')
-      .insert(items);
+    const rpcPayload = {
+      client_request_id: clientRequestId,
+      customer_id: orderData.customer_id || null,
+      total: orderData.total,
+      paid_amount: orderData.paid_amount || 0,
+      discount: orderData.discount || 0,
+      status: orderData.status || 'received',
+      payment_status: orderData.payment_status || 'pending',
+      payment_method: orderData.payment_method || 'cash',
+      notes: orderData.notes || null,
+      promised_at: orderData.promised_at || null,
+      cash_session_id: orderData.cash_session_id || null,
+      has_tax: orderData.has_tax || false,
+      tax_amount: orderData.tax_amount || 0,
+      invoice_requested: orderData.invoice_requested || false,
+      created_by_staff_id: orderData.created_by_staff_id || null,
+      assigned_staff_id: assignedStaffId,
+      items: itemsPayload
+    };
 
-    if (itemsError) throw itemsError;
+    const MAX_ORDER_RETRIES = 3;
+    let lastError = null;
 
-    // 4. Actualizar stock para productos
-    const itemsForStockUpdate = items
-      .filter(item => item.product_id)
-      .map(item => ({
-        id: item.product_id,
-        quantity: item.quantity
-      }));
+    for (let attempt = 0; attempt < MAX_ORDER_RETRIES; attempt++) {
+      try {
+        const { data: order, error } = await supabase.rpc('create_pos_order', {
+          p_payload: rpcPayload
+        });
 
-    if (itemsForStockUpdate.length > 0) {
-      await supabase.rpc('decrement_stock', { items: itemsForStockUpdate });
+        if (!error && order) {
+          return order;
+        }
+
+        lastError = error || new Error('Respuesta vacía al crear la orden');
+        if (!isTransientOrderError(lastError)) {
+          throw lastError;
+        }
+        console.warn(`[Order] Intento ${attempt + 1}/${MAX_ORDER_RETRIES} falló por red/timeout (idempotente):`, lastError.message);
+      } catch (err) {
+        lastError = err;
+        if (!isTransientOrderError(err)) {
+          throw err;
+        }
+        console.warn(`[Order] Excepción transitoria en intento ${attempt + 1}/${MAX_ORDER_RETRIES}:`, err.message);
+      }
+
+      if (attempt < MAX_ORDER_RETRIES - 1) {
+        await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
+      }
     }
 
-    return order;
+    throw lastError || new Error('No se pudo registrar la orden por inestabilidad de red. Puede reintentar de forma segura.');
   },
 
-  // Obtener todas las órdenes con detalles de cliente e items
-  async getOrders() {
-    const { data: { user } } = await supabase.auth.getUser();
+  // Obtener órdenes activas/recientes con detalles de cliente e items
+  async getOrders(options = {}) {
+    const user = await getCurrentUser();
     if (!user) throw new Error('No authenticated user');
 
-    const { data, error } = await supabase
+    const { limit = 300, startDate = null, endDate = null } = options;
+
+    let query = supabase
       .from('orders')
       .select(`
         *,
@@ -115,13 +125,24 @@ export const orderService = {
       .is('deleted_at', null)
       .order('created_at', { ascending: false });
 
+    if (startDate) {
+      query = query.gte('created_at', startDate);
+    }
+    if (endDate) {
+      query = query.lte('created_at', endDate);
+    }
+    if (limit && !startDate && !endDate) {
+      query = query.limit(limit);
+    }
+
+    const { data, error } = await query;
     if (error) throw error;
-    return data;
+    return data || [];
   },
 
   // Obtener órdenes por estado
   async getOrdersByStatus(status) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error('No authenticated user');
 
     const { data, error } = await supabase
@@ -208,7 +229,7 @@ export const orderService = {
 
   // Notificar al cliente via WhatsApp cuando su orden esta lista
   async notifyOrderReady(orderId) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error('No authenticated user');
 
     const { data, error } = await supabase.functions.invoke('send-ready-reminders', {
@@ -304,7 +325,7 @@ export const orderService = {
 
   // Obtener órdenes en un rango de fechas
   async getOrdersInRange(startTime, endTime, terminalId = null) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error('No authenticated user');
 
     let query = supabase
@@ -335,8 +356,7 @@ export const orderService = {
   async getOrdersSince(startTime, terminalId = null) {
     if (!startTime) return [];
 
-    const { data: userData } = await supabase.auth.getUser();
-    const user = userData?.user;
+    const user = await getCurrentUser();
 
     let query = supabase
       .from('orders')
@@ -365,8 +385,7 @@ export const orderService = {
   async getOrdersBySession(sessionId) {
     if (!sessionId) return [];
 
-    const { data: userData } = await supabase.auth.getUser();
-    const user = userData?.user;
+    const user = await getCurrentUser();
 
     let query = supabase
       .from('orders')
@@ -391,7 +410,7 @@ export const orderService = {
 
   // Obtener estadísticas generales de órdenes
   async getStatistics(signal) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) throw new Error("No authenticated user");
 
     const ahora = new Date();
@@ -447,7 +466,7 @@ export const orderService = {
 
   // Obtener top servicios más solicitados (últimos 30 días para optimización)
   async getTopServices(limit = 5, signal) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return [];
 
     const thirtyDaysAgo = new Date();
@@ -482,7 +501,7 @@ export const orderService = {
 
   // Ventas semanales de órdenes (Optimizadas con filtro en memoria consistente)
   async getWeeklyOrdersData(signal) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return [0, 0, 0, 0, 0, 0, 0];
 
     const ahora = new Date();
@@ -542,7 +561,7 @@ export const orderService = {
 
   // Obtener estadísticas de cancelaciones
   async getCancellationStatistics(signal) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return { count: 0, total: 0, byMethod: {} };
 
     const ahora = new Date();
@@ -593,7 +612,7 @@ export const orderService = {
 
   // Obtener órdenes con saldo pendiente (cuentas por cobrar)
   async getPendingOrders(signal) {
-    const { data: { user } } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return [];
 
     let query = supabase

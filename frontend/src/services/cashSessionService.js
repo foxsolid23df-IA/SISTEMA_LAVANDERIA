@@ -1,6 +1,7 @@
 import { supabase } from '../supabase';
 import { terminalService } from './terminalService';
 import { isAbortError } from '../utils/supabaseErrorHandler';
+import { getCurrentUser } from '../utils/authSession';
 
 export const cashSessionService = {
     /**
@@ -8,8 +9,8 @@ export const cashSessionService = {
      */
     async getActiveSession() {
         try {
-            const { data: userData } = await supabase.auth.getUser();
-            if (!userData?.user) return null;
+            const user = await getCurrentUser();
+            if (!user) return null;
 
             const { data, error } = await supabase
                 .from('cash_sessions')
@@ -17,7 +18,7 @@ export const cashSessionService = {
                     *,
                     terminals (name)
                 `)
-                .eq('user_id', userData.user.id)
+                .eq('user_id', user.id)
                 .eq('status', 'open')
                 .maybeSingle();
 

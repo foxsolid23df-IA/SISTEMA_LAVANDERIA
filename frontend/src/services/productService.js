@@ -1,13 +1,14 @@
-﻿import { supabase } from '../supabase';
+import { supabase } from '../supabase';
 import { isAbortError } from '../utils/supabaseErrorHandler';
 import { config } from '../config';
+import { getCurrentUser } from '../utils/authSession';
 
 const LOCAL_API_URL = config.api.baseUrl + '/api/products';
 
 // Variables de cachÃ© en memoria (Desactivadas temporalmente para asegurar sincronizaciÃ³n multicaja)
 let productsCache = null;
 let lastFetchTime = 0;
-const CACHE_DURATION = 0; // 0 para forzar siempre carga desde DB en multicaja
+const CACHE_DURATION = 5 * 60 * 1000; // 5 minutos + Realtime activo
 
 export const productService = {
     // Helper para actualizar el cachÃ© localmente (Ãºtil para realtime)
@@ -58,14 +59,12 @@ export const productService = {
 
         let currentUserId = null;
         try {
-            const { data: userData, error: userError } = await supabase.auth.getUser();
-            if (!userError && userData?.user) {
-                currentUserId = userData.user.id;
-            } else {
-                console.warn('[ProductService] No se pudo obtener el usuario para filtrar productos:', userError?.message);
+            const user = await getCurrentUser();
+            if (user?.id) {
+                currentUserId = user.id;
             }
-        } catch (authError) {
-            console.warn('[ProductService] Error de autenticaciÃ³n al intentar cargar productos:', authError.message);
+        } catch {
+            // Permitir fallback local si aplica
         }
 
         // 3. Intentar Supabase (Nube) - Solo si tenemos usuario

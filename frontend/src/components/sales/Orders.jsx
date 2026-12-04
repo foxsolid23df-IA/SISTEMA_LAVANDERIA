@@ -48,7 +48,7 @@ const playNewOrderSound = () => {
 };
 
 export const Orders = () => {
-  const { activeStaff } = useAuth();
+  const { user, activeStaff } = useAuth();
   const { settings } = useSettings();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -86,6 +86,7 @@ export const Orders = () => {
   const [isPrinting, setIsPrinting] = useState(false);
   const [orderToPrint, setOrderToPrint] = useState(null);
   const ticketRef = useRef(null);
+  const reloadTimerRef = useRef(null);
   const [showRemisionPreview, setShowRemisionPreview] = useState(false);
   const [isMethodModalOpen, setIsMethodModalOpen] = useState(false);
   const [orderToUpdateMethod, setOrderToUpdateMethod] = useState(null);
@@ -132,7 +133,13 @@ export const Orders = () => {
 
   const reloadOrdersSilent = async () => {
     try {
-      const updatedOrders = await orderService.getOrders();
+      const startIso = dateRange.start ? new Date(`${dateRange.start}T00:00:00`).toISOString() : null;
+      const endIso = dateRange.end ? new Date(`${dateRange.end}T23:59:59.999`).toISOString() : null;
+      const updatedOrders = await orderService.getOrders({
+        limit: 300,
+        startDate: startIso,
+        endDate: endIso,
+      });
       setOrders(updatedOrders);
     } catch (error) {
       console.error("Error silently reloading orders:", error);
@@ -140,19 +147,37 @@ export const Orders = () => {
   };
 
   useEffect(() => {
-    loadOrders();
+    if (!dateRange.start && !dateRange.end) return;
+    reloadOrdersSilent();
+  }, [dateRange.start, dateRange.end]);
 
-    // Suscribirse a cambios en tiempo real en la tabla orders
+  useEffect(() => {
+    loadOrders();
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) return;
+
+    // Suscribirse únicamente a cambios de órdenes de este negocio con debounce
     const channel = supabase
-      .channel('orders-realtime-sync')
+      .channel(`orders-realtime-sync-${user.id}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'orders' },
+        {
+          event: '*',
+          schema: 'public',
+          table: 'orders',
+          filter: `user_id=eq.${user.id}`,
+        },
         (payload) => {
           console.log("[Realtime] Cambio detectado en orders:", payload);
-          
-          // Recargar silenciosamente la lista de ordenes
-          reloadOrdersSilent();
+
+          if (reloadTimerRef.current) {
+            clearTimeout(reloadTimerRef.current);
+          }
+          reloadTimerRef.current = setTimeout(() => {
+            reloadOrdersSilent();
+          }, 600);
 
           // Si es una insercion y no estamos en electron (.exe)
           if (payload.eventType === 'INSERT' && !platform.isElectron) {
@@ -173,9 +198,12 @@ export const Orders = () => {
       .subscribe();
 
     return () => {
+      if (reloadTimerRef.current) {
+        clearTimeout(reloadTimerRef.current);
+      }
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [user?.id]);
 
   const handleStatusChange = async (order, newStatus) => {
     const orderId = order.id;
@@ -584,7 +612,8 @@ export const Orders = () => {
       const term = searchTerm.toLowerCase();
       const clientName = order.customers?.name?.toLowerCase() || "";
       const orderId = order.id.toString();
-      if (!clientName.includes(term) && !orderId.includes(term)) {
+      const folioStr = order.folio ? order.folio.toString().padStart(6, "0") : "";
+      if (!clientName.includes(term) && !orderId.includes(term) && !folioStr.includes(term)) {
         return false;
       }
     }
